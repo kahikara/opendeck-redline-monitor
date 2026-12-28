@@ -14,6 +14,16 @@ const TRANSIENT_ZERO_HOLD_MS = 20000;
 const CHARGE_STATE_HOLD_MS = 15000;
 const SYSFS_POWER_SUPPLY_ROOT = '/sys/class/power_supply';
 
+// Some devices only report a coarse level instead of a percentage.
+// These approximate percentages match the ones UPower uses.
+const BATTERY_LEVEL_PERCENTAGES = {
+  critical: 5,
+  low: 10,
+  normal: 55,
+  high: 70,
+  full: 100,
+};
+
 function fileExists(filePath) {
   try {
     fs.accessSync(filePath, fs.constants.R_OK);
@@ -36,16 +46,24 @@ function parseInteger(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function parseBatteryLevel(value) {
+  return BATTERY_LEVEL_PERCENTAGES[String(value || '').trim().toLowerCase()] ?? null;
+}
+
 function parseBatteryInfo(text = '') {
   const percentageMatch = text.match(/percentage:\s*([0-9]+)%/i);
   const stateMatch = text.match(/state:\s*([^\n\r]+)/i);
   const modelMatch = text.match(/model:\s*([^\n\r]+)/i);
   const vendorMatch = text.match(/vendor:\s*([^\n\r]+)/i);
+  const levelMatch = text.match(/battery-level:\s*([^\n\r]+)/i);
 
+  const levelPercentage = parseBatteryLevel(levelMatch?.[1]);
   const percentage = percentageMatch ? Number.parseInt(percentageMatch[1], 10) : NaN;
 
   return {
-    percentage: Number.isFinite(percentage) ? Math.max(0, Math.min(100, percentage)) : null,
+    // UPower only prints a battery level when its percentage should be ignored.
+    percentage: levelPercentage === null && Number.isFinite(percentage) ? Math.max(0, Math.min(100, percentage)) : null,
+    levelPercentage,
     state: stateMatch ? stateMatch[1].trim() : '',
     model: modelMatch ? modelMatch[1].trim() : '',
     manufacturer: vendorMatch ? vendorMatch[1].trim() : '',
@@ -227,6 +245,7 @@ function buildBatteryResult(sample, fallbackSource = 'cache') {
   return {
     available: true,
     percentage: sample.percentage,
+    approximate: Boolean(sample.approximate),
     state: normalizeState(sample.state),
     label: sample.label || getDeviceLabel(sample.deviceId, sample.model, sample.manufacturer),
     model: sample.model || '',
@@ -321,9 +340,16 @@ function normalizeBatteryReading(deviceId, info = {}, previousSample = null) {
   const online = Number.isFinite(info.online) ? info.online : (Number.isFinite(previousSample?.online) ? previousSample.online : null);
 
   let percentage = Number.isFinite(info.percentage) ? Math.max(0, Math.min(100, info.percentage)) : null;
+  let approximate = false;
+
+  if (percentage === null && Number.isFinite(info.levelPercentage)) {
+    percentage = info.levelPercentage;
+    approximate = true;
+  }
 
   if (percentage === null && previousSample) {
     percentage = previousSample.percentage;
+    approximate = Boolean(previousSample.approximate);
   }
 
   if (
@@ -334,6 +360,7 @@ function normalizeBatteryReading(deviceId, info = {}, previousSample = null) {
     (Date.now() - previousSample.updatedAt) <= TRANSIENT_ZERO_HOLD_MS
   ) {
     percentage = previousSample.percentage;
+    approximate = Boolean(previousSample.approximate);
   }
 
   if (
@@ -360,6 +387,7 @@ function normalizeBatteryReading(deviceId, info = {}, previousSample = null) {
     serial,
     online,
     percentage,
+    approximate,
     state: normalizedState,
     model,
     manufacturer,
@@ -392,6 +420,7 @@ function readRawSysfsBatteryCandidate(rawId) {
   }
 
   const percentage = parseInteger(readText(path.join(dir, 'capacity')));
+  const levelPercentage = parseBatteryLevel(readText(path.join(dir, 'capacity_level')));
   const online = parseInteger(readText(path.join(dir, 'online')));
   const state = readSysfsBatteryState(dir);
   const model = readText(path.join(dir, 'model_name'));
@@ -405,6 +434,7 @@ function readRawSysfsBatteryCandidate(rawId) {
     serial,
     online,
     percentage,
+    levelPercentage,
     state,
     model,
     manufacturer,

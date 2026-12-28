@@ -221,7 +221,7 @@ function renderBatteryImage(batteryData, settings = {}) {
   return generateBatteryButtonImage(
     '🔋',
     'BATTERY',
-    `${percent}%`,
+    `${batteryData.approximate ? '~' : ''}${percent}%`,
     label,
     percent,
     isBatteryChargingState(batteryData.state)
